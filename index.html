@@ -532,6 +532,7 @@ footer{border-top:1px solid var(--rule);padding-top:16px;font-size:12px;color:va
     </div>
     <canvas id="zchart" width="1400" height="380"></canvas>
     <div id="ind-cross"></div>
+    <div class="chips" id="ind-sublegend" hidden></div>
     <div class="legend">
       <span><i style="background:var(--ink)"></i>избраният индикатор</span>
       <span><i style="background:var(--pxline)"></i>цена, лог скала</span>
@@ -999,7 +1000,7 @@ footer{border-top:1px solid var(--rule);padding-top:16px;font-size:12px;color:va
 </div>
 
 <footer>
-  <span style="font-family:var(--mono);color:var(--ink)">версия 73</span> · Всичко тук са реални отчетени данни от борсите, не моделирани ликвидационни нива.
+  <span style="font-family:var(--mono);color:var(--ink)">версия 74</span> · Всичко тук са реални отчетени данни от борсите, не моделирани ликвидационни нива.
   Фъндингът и откритият интерес идват от публичните API-та на Binance, Bybit, OKX и Hyperliquid.
   Ако някоя борса покаже грешка, най-честата причина е блокиране по регион или ограничение на заявките — изчакай минута и обнови.
 </footer>
@@ -2375,6 +2376,7 @@ S.indPick = 'z';
 S.indLog = false;
 S.rsiCtr = false;
 S.bbSm = 1;      // изглаждане на наклона, в дни; 1 значи без изглаждане
+S.subHi = null;  // коя съставка е открояна в легендата под графиката
 S.bbWin = 120;   // период на пълзящата средна, в седмици
 S.bbFlat = 16;
 S.bbMark = 5;    // маркер на толкова месеца от началото на всяка купчина
@@ -2784,7 +2786,8 @@ function indSeries(){
     roi2y:  { t, v:roi(730),  px, name:'ROI 2 години',  ref:[0], signed:true },
     roi4y:  { t, v:roi(1460), px, name:'ROI 4 години',  ref:[0], signed:true },
     ...(roiHalv ? { roiH:{ t, v:roiHalv, px, name:'ROI от халвинга', ref:[0], signed:true } } : {}),
-    risk:   { t, v:RK.v, px, name:'Риск (съставен, наш)', ref:[0.1,0.5,0.9], sub:RK.sub },
+    risk:   { t, v:RK.v, px, name:'Риск (съставен, наш)', ref:[0.1,0.5,0.9],
+              sub:RK.sub, subPct:true },
   };
 }
 
@@ -2829,6 +2832,28 @@ function renderBbCtl(series){
     + `<br>Прагът е горе-долу какъв дял от дните минават за водоравни: при ${b.flat}% ивиците `
     + `покриват около една пета от графиката. Мени и <b>броя</b>, не само ширината — участък, `
     + `който се свие под седмица, отпада изцяло.`;
+}
+
+/* Легенда за съставките, точно под графиката. Имената ги имаше и преди, но бяха
+   в опашката на дълъг абзац над графиката и на практика не се намираха. Тук всяка
+   чертичка е бутон: натиснатата съставка се рисува плътно и дебело, останалите
+   избледняват, за да се проследи коя какво прави. */
+function renderSubLegend(S1){
+  const box = document.getElementById('ind-sublegend'); if(!box) return;
+  if(!S1 || !S1.sub || !S1.sub.length){ box.hidden = true; box.innerHTML = ''; return; }
+  box.hidden = false;
+  const cs = getComputedStyle(document.documentElement);
+  const SUBC = ['--hot','--short','--long'].map(q=>cs.getPropertyValue(q).trim());
+  const lastOf = a => { for(let i=a.length-1;i>=0;i--) if(a[i]!=null && isFinite(a[i])) return a[i]; return null; };
+  box.innerHTML = S1.sub.map((sb,k)=>{
+    const q = lastOf(sb.v);
+    const val = q==null ? '' : S1.subPct ? ' · '+fmt(q*100,0)+'%' : ' · '+fmt(q,2);
+    const on = S.subHi===k;
+    return `<button data-sub="${k}" aria-pressed="${on}">`
+      + `<span style="display:inline-block;width:16px;height:${on?3:2}px;background:${SUBC[k%3]};`
+      + `vertical-align:middle;margin-right:6px;opacity:${on?1:0.75}"></span>`
+      + `${sb.name}${val}</button>`;
+  }).join('');
 }
 
 function renderRiskCtl(series){
@@ -2903,9 +2928,9 @@ function drawZ(){
   const c = document.getElementById('zchart'), g = c.getContext('2d');
   g.clearRect(0,0,c.width,c.height);
   const G = zGeomCache = zGeom();
-  if(!G){ renderRiskCtl(null); renderBbCtl(null); renderZCross(); return; }
+  if(!G){ renderRiskCtl(null); renderBbCtl(null); renderSubLegend(null); renderZCross(); return; }
   const { S1, idx, N, n, i0, i1, mn, mx, SC, trr, tmx, W, H, pad, PW, x, y } = G;
-  renderRiskCtl(S1); renderBbCtl(S1);
+  renderRiskCtl(S1); renderBbCtl(S1); renderSubLegend(S1);
 
   const css = getComputedStyle(document.documentElement);
   const dim=css.getPropertyValue('--ink-dim').trim(), rule=css.getPropertyValue('--rule').trim();
@@ -3002,8 +3027,12 @@ function drawZ(){
 
   // съставките зад композита — за да се вижда какво точно го движи
   if(S1.sub){
-    g.lineWidth = 1; g.setLineDash([3,3]); g.globalAlpha = 0.5;
     S1.sub.forEach((sb,k)=>{
+      const on = S.subHi===k;
+      // без избрана съставка всички са еднакво бледи; с избрана тя излиза отпред
+      g.globalAlpha = S.subHi==null ? 0.5 : (on ? 1 : 0.13);
+      g.lineWidth = on ? 2.4 : 1;
+      g.setLineDash(on ? [] : [3,3]);
       g.strokeStyle = SUBC[k%3];
       g.beginPath(); let st=false;
       for(let i=i0;i<=i1;i++){ const q = sb.v[idx[i]];
@@ -3314,6 +3343,7 @@ document.getElementById('ind-help').innerHTML = `
   <p><b>ROI</b> е възвръщаемостта от покупка преди определено време и държане до съответния ден. Прозорецът е плъзгащ, не от фиксирана дата: всяка точка на графиката отговаря на въпроса „колко би спечелил, ако беше купил точно толкова време преди този ден". Затова ROI 4 години се чете като дали пълен цикъл държане се е изплатило. При биткойн този показател исторически не е слизал под нулата, но зад това стоят три-четири цикъла — извадка, твърде малка за правило.</p>
   <p><b>ROI от халвинга</b> се нулира при всеки халвинг и показва докъде е стигнал текущият цикъл спрямо предишните на същия етап. Само за биткойн — при другите активи халвинг няма. Сравнението между цикли е съпоставяне на различни пазарни условия, лихвена среда и размер на пазара, тоест прилика във формата не е причинна връзка.</p>
   <p><b>Риск (съставен, наш).</b> Това не е индексът „on-chain risk“, който се цитира в твитове — неговата формула не е публикувана и не може да се възпроизведе. Това е наша мярка от три съставки: цена спрямо 200-дневната средна, MVRV, и цена спрямо историческия връх. Всяка се превръща в персентил спрямо историята на самия актив, после се взема простата средна. Скалата е 0 до 1, тоест 0,17 значи „в долните 17% от своята история“.</p>
+  <p>Под графиката има легенда с трите цвята и текущите им стойности; натиснеш ли една чертичка, нейната линия излиза отпред, а другите избледняват — така се вижда коя точно движи композита в даден период. Повторното натискане връща нормалния изглед.</p>
   <p><b>Трите съставки не са независими.</b> И трите имат цената в числителя си, така че се движат заедно. Средната от тях е по-гладка от всяка поотделно, но това е заглаждане, не потвърждение от три посоки. Пунктираните линии на графиката са самите съставки — ако се движат в синхрон, значи композитът не носи повече информация от която и да е от тях.</p>
   <p><b>Защо има два режима на нормиране.</b> „Цяла история“ подрежда всеки ден срещу всички дни, включително тези след него. Това е удобно и е начинът, по който обикновено се строят такива индекси, но означава, че стойността за 2018 година е изчислена със знание за 2021. Оттам идва и кръговостта: ако скалата е построена така, че нулата да отговаря на миналите дъна, то „дъното идва, когато рискът е под 0,1“ е вярно по конструкция, а не защото показателят предсказва нещо. „Точка във времето“ подрежда всеки ден само срещу предходните — това е стойността, която реално би могъл да видиш на екрана си в онзи ден. Включи двата режима един след друг и виж разликата: тя е мярката за това колко ти ласкае обичайната конструкция.</p>
   <p><b>Една особеност на третата съставка.</b> Цена спрямо историческия връх е равна на точно 1 през всеки ден, в който се прави нов връх — а това са много дни наведнъж. Персентилът раздава на цялата тази група един и същ среден ранг, затова „на исторически връх“ никога не чете 100% риск, а около 80–90%. Това не е грешка: да си на връх е обичайно състояние по време на възход и не бива да се брои за крайност. Но означава, че тази съставка е стъпаловидна, не гладка — ще го видиш по пунктираната ѝ линия.</p>
@@ -3325,7 +3355,8 @@ document.getElementById('ind-pick').addEventListener('click', e=>{
   S.indPick = b.dataset.pick;
   document.querySelectorAll('#ind-pick button').forEach(x=>x.setAttribute('aria-pressed', x===b));
   zView = null; zMark = null;
-  renderRiskCtl(null); drawZ();
+  S.subHi = null;
+  renderRiskCtl(null); renderSubLegend(null); drawZ();
 });
 document.getElementById('ind-risk').addEventListener('click', e=>{
   const b = e.target.closest('button[data-rm]'); if(!b) return;
@@ -3370,6 +3401,12 @@ document.getElementById('bb-mk').addEventListener('input', e=>{
   S.bbMark = +e.target.value;
   document.getElementById('bb-mk-v').textContent =
     S.bbMark===0 ? 'без' : S.bbMark===1 ? '1 месец' : S.bbMark+' месеца';
+  drawZ();
+});
+document.getElementById('ind-sublegend').addEventListener('click', e=>{
+  const b = e.target.closest('button[data-sub]'); if(!b) return;
+  const k = +b.dataset.sub;
+  S.subHi = (S.subHi===k) ? null : k;    // повторно натискане връща нормалния изглед
   drawZ();
 });
 document.getElementById('bb-win').addEventListener('input', e=>{
