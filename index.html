@@ -1007,7 +1007,7 @@ footer{border-top:1px solid var(--rule);padding-top:16px;font-size:12px;color:va
 </div>
 
 <footer>
-  <span style="font-family:var(--mono);color:var(--ink)">версия 75</span> · Всичко тук са реални отчетени данни от борсите, не моделирани ликвидационни нива.
+  <span style="font-family:var(--mono);color:var(--ink)">версия 77</span> · Всичко тук са реални отчетени данни от борсите, не моделирани ликвидационни нива.
   Фъндингът и откритият интерес идват от публичните API-та на Binance, Bybit, OKX и Hyperliquid.
   Ако някоя борса покаже грешка, най-честата причина е блокиране по регион или ограничение на заявките — изчакай минута и обнови.
 </footer>
@@ -1678,8 +1678,12 @@ const OC = [
    note:'Реализирана минус средна капитализация. Модел за циклични дъна.'},
   {k:'top',      name:'Top price',      color:'#E4685B',
    note:'Средна капитализация по 35. Модел за циклични върхове.'},
+  {k:'terminal', name:'Terminal price', color:'#E0A03C', src:'bg',
+   note:'Трансферната цена, умножена по 21 — нормиране към напълно изкопаните 21 милиона. Модел за циклични върхове. Данните идват от BGeometrics, не от Coin Metrics, и безплатният им достъп дава само последните 4 години. Само за BTC.'},
+  {k:'balanced', name:'Balanced price', color:'#4FC3E8', src:'bg',
+   note:'Реализирана минус трансферна цена. Трансферната се изважда от terminal ÷ 21, защото по определение terminal = трансферна × 21. Модел за дъната на мечите пазари. Също от BGeometrics, 4 години, само за BTC.'},
 ];
-Object.assign(S, { oc:{realized:true, delta:false, top:false} });
+Object.assign(S, { oc:{realized:true, delta:false, top:false, terminal:false, balanced:false} });
 
 Object.assign(S, { tab:'pos', pInt:'1w', pDays:'max', pLog:false, mas:[
   {t:'sma', n:111, u:'1d', k:1, on:true},
@@ -1813,12 +1817,67 @@ function bmsbBand(){
   };
 }
 
+/* Редиците от BGeometrics. Само за BTC — те нямат другите активи.
+   Полето в отговора се взема по изключване (всичко освен d и unixTs), защото
+   имената им не следват пътя: /vdd дава поле vdd, но /realized-price най-вероятно
+   дава realizedPrice. Така не се налага да гадая. */
+let bgLevels = null;
+let bgBusy = false;
+
+function bgRows(arr){
+  const k = Object.keys(arr[0] || {}).find(x => x!=='d' && x!=='unixTs');
+  const t = [], v = [];
+  if(!k) return { t, v, field:null };
+  for(const r of arr){
+    const ms = r.unixTs ? r.unixTs*1000 : Date.parse(r.d + 'T00:00:00Z');
+    const q = Number(r[k]);
+    if(!isFinite(ms) || !isFinite(q)) continue;
+    t.push(ms); v.push(q);
+  }
+  return { t, v, field:k };
+}
+
+async function bgLoadLevels(){
+  if(bgBusy || S.sym !== 'BTC') return;
+  bgBusy = true;
+  try{
+    const [tp, rp] = await Promise.all([
+      bgGet('terminal-price', 'terminal-price'),
+      bgGet('realized-price', 'realized-price')
+    ]);
+    if(!tp.ok || !rp.ok){ bgLevels = null; return; }
+    const T = bgRows(tp.data), R = bgRows(rp.data);
+    if(!T.t.length || !R.t.length){ bgLevels = null; return; }
+    // балансираната иска двете за един и същи ден, затова реализираната се търси по дата
+    const rmap = new Map(R.t.map((x,i)=>[x, R.v[i]]));
+    const t=[], terminal=[], balanced=[];
+    for(let i=0;i<T.t.length;i++){
+      const r = rmap.get(T.t[i]);
+      t.push(T.t[i]);
+      terminal.push(T.v[i]);
+      balanced.push(r!=null ? r - T.v[i]/21 : null);
+    }
+    bgLevels = { t, terminal, balanced, field:T.field };
+  }catch(e){ bgLevels = null; }
+  finally{ bgBusy = false; }
+}
+
 function activeLevels(){
-  if(!price || !chain || !chain.levels || chain.sym!==S.sym) return [];
-  return OC.filter(o=>S.oc[o.k]).map(o=>({
-    label:o.name, color:o.color, unit:'',
-    vals: alignMA(chain.levels.t, chain.levels[o.k], price.t), missing:false
-  }));
+  if(!price) return [];
+  const out = [];
+  for(const o of OC){
+    if(!S.oc[o.k]) continue;
+    if(o.src === 'bg'){
+      if(!bgLevels || S.sym !== 'BTC') continue;
+      out.push({ label:o.name, color:o.color, unit:'',
+                 vals: alignMA(bgLevels.t, bgLevels[o.k], price.t), missing:false });
+    }else{
+      if(!chain || !chain.levels || chain.sym !== S.sym) continue;
+      out.push({ label:o.name, color:o.color, unit:'',
+                 vals: alignMA(chain.levels.t, chain.levels[o.k], price.t), missing:false });
+    }
+  }
+  return out;
 }
 
 // за дневни средни предпочита пълната история от Coin Metrics пред 1000-те свещи на Binance
@@ -2012,9 +2071,11 @@ function drawPrice(){
 function renderOC(){
   const box = document.getElementById('oc-chips');
   const off = (!chain || chain.sym!==S.sym) ? '' : '';
-  box.innerHTML = OC.map(o=>
-    `<button data-oc="${o.k}" aria-pressed="${!!S.oc[o.k]}">
-       <i style="background:${o.color}"></i>${o.name}</button>`).join('')
+  box.innerHTML = OC.map(o=>{
+    const na = o.src==='bg' && S.sym!=='BTC';
+    return `<button data-oc="${o.k}" aria-pressed="${!!S.oc[o.k]}"${na?' disabled title="само за BTC"':''}>
+       <i style="background:${o.color}"></i>${o.name}${na?' (само BTC)':''}</button>`;
+  }).join('')
     + `<button id="oc-bmsb" aria-pressed="${!!S.bmsb}">
          <i style="background:linear-gradient(90deg,var(--down),var(--up))"></i>Bull Market Support Band</button>`
     + `<div class="foot" style="font-size:12px;color:var(--ink-dim);margin-top:8px;max-width:58ch;line-height:1.55">
@@ -2278,6 +2339,9 @@ document.getElementById('oc-chips').addEventListener('click', e=>{
   const k = b.dataset.oc;
   S.oc[k] = !S.oc[k];
   b.setAttribute('aria-pressed', S.oc[k]);
+  const o = OC.find(x=>x.k===k);
+  if(o && o.src==='bg' && S.oc[k] && !bgLevels)
+    bgLoadLevels().then(()=>{ renderOC(); drawPrice(); });
   loadPrice().catch(()=>drawPrice());
 });
 document.getElementById('ma-chips').addEventListener('click', e=>{
@@ -8012,7 +8076,9 @@ async function bgGet(id, path){
   if(!r.ok) return { ok:false, how:'http', status:r.status, msg:txt.slice(0,200) };
   let j;
   try{ j = JSON.parse(txt); }catch{ return { ok:false, how:'parse', msg:txt.slice(0,160) }; }
-  if(!Array.isArray(j) || !j.length)
+  // /last връща един обект, а основната крайна точка — масив. Приемам и двете.
+  if(!Array.isArray(j)) j = (j && typeof j === 'object' && 'd' in j) ? [j] : null;
+  if(!j || !j.length)
     return { ok:false, how:'shape', msg:JSON.stringify(j).slice(0,160) };
   bgStore(id, j);
   return { ok:true, data:j, cached:false };
@@ -8028,7 +8094,8 @@ document.getElementById('bg-probe').addEventListener('click', async e=>{
   if(r.ok){
     const row = r.data[r.data.length-1];
     const fields = Object.keys(row).filter(k=>k!=='d' && k!=='unixTs');
-    bgSay(`<b>Връзката работи.</b>${r.cached?' (от кеша, без нова заявка)':''}`
+    bgSay(`<b>Връзката работи — CORS е отворен.</b>${r.cached?' (от кеша, без нова заявка)':''}`
+      + ` Страницата може да чете оттам направо, без сървър.`
       + `<br>Последен ред: <code>${esc(JSON.stringify(row))}</code>`
       + `<br>Име на полето: <b>${fields.join(', ') || '(няма)'}</b> — това ми трябва, за да свържа редицата.`);
     return;
