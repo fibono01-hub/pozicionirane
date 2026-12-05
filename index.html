@@ -1008,7 +1008,7 @@ footer{border-top:1px solid var(--rule);padding-top:16px;font-size:12px;color:va
 </div>
 
 <footer>
-  <span style="font-family:var(--mono);color:var(--ink)">версия 80</span> · Всичко тук са реални отчетени данни от борсите, не моделирани ликвидационни нива.
+  <span style="font-family:var(--mono);color:var(--ink)">версия 81</span> · Всичко тук са реални отчетени данни от борсите, не моделирани ликвидационни нива.
   Фъндингът и откритият интерес идват от публичните API-та на Binance, Bybit, OKX и Hyperliquid.
   Ако някоя борса покаже грешка, най-честата причина е блокиране по регион или ограничение на заявките — изчакай минута и обнови.
 </footer>
@@ -1846,35 +1846,65 @@ async function bgLoadLevels(){
        но списъкът е четен от страница, а не от самото API — може да я дават.
        Ако я дават, тя е меродавната: изведената по формула носи риска да съм
        сбъркал определението. Смятам и двете, за да се види дали съвпадат. */
-    const [tp, rp, bp] = await Promise.all([
-      bgGet('terminal-price', 'terminal-price'),
-      bgGet('realized-price', 'realized-price'),
-      bgGet('balanced-price', 'balanced-price')
+    /* Пробвам и трансферната поотделно. Терминалната им не издържа кръстосаната
+       проверка: terminal ÷ 21 дава трансферна 4 789, а тяхното balanced
+       подразбира 24 454 — пет пъти разлика. Ако дават трансферната направо, тя
+       е по-надеждният вход и подрежда всичко. Името ѝ не беше в списъка, но и
+       balanced не беше, а съществува, затова пробвам две изписвания. */
+    const [tp, rp, bp, xp1, xp2] = await Promise.all([
+      bgGet('terminal-price',   'terminal-price'),
+      bgGet('realized-price',   'realized-price'),
+      bgGet('balanced-price',   'balanced-price'),
+      bgGet('transfer-price',   'transfer-price'),
+      bgGet('transferred-price','transferred-price')
     ]);
     if(!tp.ok || !rp.ok){ bgLevels = null; return; }
     const T = bgRows(tp.data), R = bgRows(rp.data);
     if(!T.t.length || !R.t.length){ bgLevels = null; return; }
-    const rmap = new Map(R.t.map((x,i)=>[x, R.v[i]]));
-    const B = bp.ok ? bgRows(bp.data) : null;
-    const bmap = B && B.t.length ? new Map(B.t.map((x,i)=>[x, B.v[i]])) : null;
+    const B  = bp.ok ? bgRows(bp.data) : null;
+    const xp = xp1.ok ? xp1 : (xp2.ok ? xp2 : null);
+    const X  = xp ? bgRows(xp.data) : null;
 
-    const t=[], terminal=[], balanced=[], derived=[], realized=[];
+    /* Редиците им не свършват на един и същи ден — реализираната изостава с
+       около седмица. Затова не търся точно съвпадение по дата, а последната
+       налична стойност до този ден. Иначе последните дни остават празни. */
+    const stepper = Rs => {
+      let j = -1;
+      return ms => { while(j+1 < Rs.t.length && Rs.t[j+1] <= ms) j++;
+                     return j >= 0 ? { v:Rs.v[j], t:Rs.t[j] } : null; };
+    };
+    const atR = stepper(R);
+    const atB = B && B.t.length ? stepper(B) : null;
+    const atX = X && X.t.length ? stepper(X) : null;
+
+    const t=[], terminal=[], balanced=[], derived=[], realized=[], transfer=[];
+    let carried = 0;
     for(let i=0;i<T.t.length;i++){
-      const r = rmap.get(T.t[i]);
-      const d = (r!=null) ? r - T.v[i]/21 : null;    // изведената: realized − terminal/21
-      const direct = bmap ? bmap.get(T.t[i]) : undefined;
-      t.push(T.t[i]);
+      const ms = T.t[i];
+      const r = atR(ms), b = atB ? atB(ms) : null, x = atX ? atX(ms) : null;
+      if(r && r.t !== ms) carried++;
+      const rv = r ? r.v : null;
+      const xv = x ? x.v : null;
+      // трансферната по ред на надеждност: тяхната редица, иначе terminal ÷ 21
+      const tr = xv!=null ? xv : T.v[i]/21;
+      const d  = rv!=null ? rv - tr : null;
+      t.push(ms);
       terminal.push(T.v[i]);
-      realized.push(r!=null ? r : null);
+      realized.push(rv);
+      transfer.push(tr);
       derived.push(d);
-      balanced.push(direct!=null ? direct : d);      // готовата има предимство
+      balanced.push(xv!=null ? d : (b ? b.v : d));   // с трансферна — изведената; иначе тяхната
     }
     const tail = a => (a && a.length) ? a[a.length-1] : null;
-    bgLevels = { t, terminal, balanced, derived, realized,
-                 direct: !!bmap, field:T.field,
+    const bad = o => ({ 'няма': o.how + ' ' + (o.status||'') });
+    bgLevels = { t, terminal, balanced, derived, realized, transfer,
+                 direct: !!(B && B.t.length), hasTransfer: !!(X && X.t.length),
+                 carried, field:T.field,
                  raw: { terminal: tail(tp.data),
-                        realized: rp.ok ? tail(rp.data) : { грешка: rp.how + ' ' + (rp.status||'') },
-                        balanced: bp.ok ? tail(bp.data) : { грешка: bp.how + ' ' + (bp.status||'') } } };
+                        realized: rp.ok ? tail(rp.data) : bad(rp),
+                        balanced: bp.ok ? tail(bp.data) : bad(bp),
+                        transfer: xp ? tail(xp.data) : bad(xp1),
+                        published: B && B.t.length ? tail(bp.data) : null } };
   }catch(e){ bgLevels = null; }
   finally{ bgBusy = false; }
 }
@@ -2122,11 +2152,33 @@ function bgFoot(){
   const d = new Date(bgLevels.t[i]).toLocaleDateString('bg-BG',{day:'numeric',month:'short',year:'numeric'});
   const tp = bgLevels.terminal[i], rp = bgLevels.realized[i];
   const bp = bgLevels.balanced[i], dv = bgLevels.derived[i];
+  const tr = bgLevels.transfer[i];
   const row = o => `<code style="font-size:11px;word-break:break-all">${esc(JSON.stringify(o))}</code>`;
+
+  /* Кръстосана проверка. Трансферната цена може да се получи по два независими
+     пътя от техните собствени редици; ако не съвпадат, поне една от тях е
+     сгрешена и показателят не бива да се ползва на сляпо. */
+  const pub = bgLevels.raw.published;
+  const pubV = pub ? Number(Object.values(pub).find((v,ix)=>ix>1)) : null;
+  const implied = (rp!=null && pubV!=null) ? rp - pubV : null;
+  const ratio = (implied!=null && tp) ? tp/implied : null;
+  const cross = implied==null ? '' :
+    `<div style="margin-top:8px;padding:6px 8px;border-radius:6px;background:${
+      (ratio!=null && Math.abs(ratio-21) > 3) ? 'rgba(228,104,91,.12)' : 'rgba(63,182,166,.10)'}">
+      <b style="color:var(--ink)">Кръстосана проверка.</b> Трансферната цена по два пътя от техните
+      собствени числа: terminal ÷ 21 = <b>${money(tp/21,0)}</b>, а реализирана минус публикуваното им
+      balanced = <b>${money(implied,0)}</b>.
+      ${ratio!=null && Math.abs(ratio-21) > 3
+        ? `Отношението terminal към трансферна излиза <b style="color:var(--hot)">${fmt(ratio,2)}</b> вместо 21 —
+           тоест поне една от двете им редици не следва определението. Не се осланяй на това число.`
+        : 'Двете съвпадат, определението е спазено.'}
+    </div>`;
 
   // Откъде идва показаното число. Това е най-важният ред: ако е готово от тях,
   // изваждането по-горе е само за сверка и не участва в линията на графиката.
-  const src = bgLevels.direct
+  const src = bgLevels.hasTransfer
+    ? `<b style="color:var(--ink)">Показаното е реализирана минус тяхната трансферна цена</b> — най-прекият път.`
+    : bgLevels.direct
     ? `<b style="color:var(--ink)">Показаното идва готово от тяхната редица</b>, не от изваждането.`
       + (dv!=null ? ` Изваждането дава ${money(dv,0)}${
           Math.abs(dv-bp) > Math.abs(bp)*0.02
@@ -2140,14 +2192,17 @@ function bgFoot(){
     Terminal price: <b>${money(tp,0)}</b><br>
     ÷ 21 = трансферна цена: <b>${money(tp/21,0)}</b><br>
     Realised price (на BGeometrics): <b>${money(rp,0)}</b>${
-      rp==null ? ' <span style="color:var(--hot)">— редицата им не покрива тази дата</span>' : ''}<br>
+      bgLevels.carried ? ' <span style="opacity:.75">— редицата им изостава, взета е последната налична</span>' : ''}<br>
+    Трансферна цена, ползвана тук: <b>${money(tr,0)}</b>${
+      bgLevels.hasTransfer ? ' <span style="opacity:.75">— от тяхната редица</span>'
+                           : ' <span style="opacity:.75">— изведена като terminal ÷ 21</span>'}<br>
     Balanced: <b style="color:#4FC3E8">${money(bp,0)}</b><br>
-    ${src}
-    <div style="margin-top:8px;opacity:.85">Суровият последен ред от всяка крайна точка — по него
-      се вижда как се казват полетата и какъв е редът на големината:<br>
+    ${src}${cross}
+    <div style="margin-top:8px;opacity:.85">Суровият последен ред от всяка крайна точка:<br>
       terminal: ${row(bgLevels.raw.terminal)}<br>
       realized: ${row(bgLevels.raw.realized)}<br>
-      balanced: ${row(bgLevels.raw.balanced)}</div>
+      balanced: ${row(bgLevels.raw.balanced)}<br>
+      transfer: ${row(bgLevels.raw.transfer)}</div>
   </div>`;
 }
 
