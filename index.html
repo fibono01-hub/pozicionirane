@@ -1008,7 +1008,7 @@ footer{border-top:1px solid var(--rule);padding-top:16px;font-size:12px;color:va
 </div>
 
 <footer>
-  <span style="font-family:var(--mono);color:var(--ink)">версия 81</span> · Всичко тук са реални отчетени данни от борсите, не моделирани ликвидационни нива.
+  <span style="font-family:var(--mono);color:var(--ink)">версия 82</span> · Всичко тук са реални отчетени данни от борсите, не моделирани ликвидационни нива.
   Фъндингът и откритият интерес идват от публичните API-та на Binance, Bybit, OKX и Hyperliquid.
   Ако някоя борса покаже грешка, най-честата причина е блокиране по регион или ограничение на заявките — изчакай минута и обнови.
 </footer>
@@ -1851,13 +1851,28 @@ async function bgLoadLevels(){
        подразбира 24 454 — пет пъти разлика. Ако дават трансферната направо, тя
        е по-надеждният вход и подрежда всичко. Името ѝ не беше в списъка, но и
        balanced не беше, а съществува, затова пробвам две изписвания. */
-    const [tp, rp, bp, xp1, xp2] = await Promise.all([
-      bgGet('terminal-price',   'terminal-price'),
-      bgGet('realized-price',   'realized-price'),
-      bgGet('balanced-price',   'balanced-price'),
-      bgGet('transfer-price',   'transfer-price'),
-      bgGet('transferred-price','transferred-price')
-    ]);
+    /* Поред, не наведнъж, и само каквото трябва. Пет едновременни заявки изяждат
+       третина от дневния таван при всяко зареждане. При отказ без код се спира
+       веднага — следващите така или иначе ще паднат. */
+    const need = {
+      terminal: true,                        // нужно и за линията, и за проверката
+      realized: !!S.oc.balanced,
+      transfer: !!S.oc.balanced,
+      balanced: !!S.oc.balanced
+    };
+    const empty = { ok:false, how:'skip' };
+    let halted = false;
+    const one = async (id, path, want) => {
+      if(!want || halted) return empty;
+      const r = await bgGet(id, path);
+      if(!r.ok && r.how === 'blocked' && !r.remembered) halted = true;
+      return r;
+    };
+    const tp  = await one('terminal-price', 'terminal-price', need.terminal);
+    const rp  = await one('realized-price', 'realized-price', need.realized);
+    const xp1 = await one('transfer-price', 'transfer-price', need.transfer);
+    const xp2 = empty;                       // второто изписване се пробва само ръчно
+    const bp  = await one('balanced-price', 'balanced-price', need.balanced && !xp1.ok);
     if(!tp.ok || !rp.ok){ bgLevels = null; return; }
     const T = bgRows(tp.data), R = bgRows(rp.data);
     if(!T.t.length || !R.t.length){ bgLevels = null; return; }
@@ -8232,6 +8247,36 @@ const esc = t => String(t).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':
 const BG_BASE = 'https://bitcoin-data.com/v1';
 const bgDay = () => new Date().toISOString().slice(0,10);
 
+/* Лимитът е 15 заявки на ден и 8-10 на час. Щом се изчерпи, сървърът връща 429
+   БЕЗ заглавка за чужд произход, затова браузърът го показва като „Load failed“ —
+   неразличимо от истински отказ на CORS. Затова: броя заявките, помня и
+   неуспехите, и не питам повторно за нещо, което вече е отказало. */
+function bgCount(inc){
+  try{
+    const o = JSON.parse(localStorage.getItem('bg:count') || 'null');
+    const cur = (o && o.day === bgDay()) ? o.n : 0;
+    if(inc){ localStorage.setItem('bg:count', JSON.stringify({ day:bgDay(), n:cur+1 })); return cur+1; }
+    return cur;
+  }catch{ return 0; }
+}
+// 404 и 403 значат „няма такова нещо“ — няма смисъл да се пита пак днес.
+// Отказ без код може да е временен лимит, затова се помни само 20 минути.
+function bgMiss(id){
+  try{
+    const o = JSON.parse(localStorage.getItem('bg:miss:'+id) || 'null');
+    if(!o) return null;
+    if(o.hard) return o.day === bgDay() ? o : null;
+    return (Date.now() - o.at < 20*60e3) ? o : null;
+  }catch{ return null; }
+}
+function bgMarkMiss(id, r){
+  try{
+    const hard = r.how==='http' && (r.status===404 || r.status===403);
+    localStorage.setItem('bg:miss:'+id,
+      JSON.stringify({ day:bgDay(), at:Date.now(), hard, how:r.how, status:r.status||0 }));
+  }catch{}
+}
+
 function bgCached(id){
   try{
     const o = JSON.parse(localStorage.getItem('bg:'+id) || 'null');
@@ -8245,16 +8290,25 @@ function bgStore(id, data){
 async function bgGet(id, path){
   const hit = bgCached(id);
   if(hit) return { ok:true, data:hit, cached:true };
+  const miss = bgMiss(id);
+  if(miss) return { ok:false, how:miss.how, status:miss.status, remembered:true,
+                    msg: miss.hard ? 'отказано по-рано днес, не питам пак'
+                                   : 'отказано преди малко, изчаквам преди нов опит' };
+  bgCount(true);
   let r, txt;
   try{
     r = await fetch(`${BG_BASE}/${path}`);
     txt = await r.text();
   }catch(e){
-    // Отказана заявка без код. Почти винаги е CORS, но изглежда еднакво и при
-    // прекъсната мрежа — браузърът нарочно не казва кое от двете е.
-    return { ok:false, how:'blocked', msg:e.message || 'без подробности' };
+    const out = { ok:false, how:'blocked', msg:e.message || 'без подробности' };
+    bgMarkMiss(id, out);
+    return out;
   }
-  if(!r.ok) return { ok:false, how:'http', status:r.status, msg:txt.slice(0,200) };
+  if(!r.ok){
+    const out = { ok:false, how:'http', status:r.status, msg:txt.slice(0,200) };
+    bgMarkMiss(id, out);
+    return out;
+  }
   let j;
   try{ j = JSON.parse(txt); }catch{ return { ok:false, how:'parse', msg:txt.slice(0,160) }; }
   // /last връща един обект, а основната крайна точка — масив. Приемам и двете.
@@ -8273,19 +8327,26 @@ document.getElementById('bg-probe').addEventListener('click', async e=>{
   const r = await bgGet('probe-vdd', 'vdd/last');
   b.disabled = false; b.textContent = 'Провери връзката';
   if(r.ok){
+    const used = bgCount(false);
     const row = r.data[r.data.length-1];
     const fields = Object.keys(row).filter(k=>k!=='d' && k!=='unixTs');
     bgSay(`<b>Връзката работи — CORS е отворен.</b>${r.cached?' (от кеша, без нова заявка)':''}`
       + ` Страницата може да чете оттам направо, без сървър.`
       + `<br>Последен ред: <code>${esc(JSON.stringify(row))}</code>`
-      + `<br>Име на полето: <b>${fields.join(', ') || '(няма)'}</b> — това ми трябва, за да свържа редицата.`);
+      + `<br>Име на полето: <b>${fields.join(', ') || '(няма)'}</b>`
+      + `<br>Заявки оттук днес: <b>${used}</b> от около 15.`);
     return;
   }
   if(r.how === 'blocked'){
-    bgSay('<b>Заявката не стигна дотам.</b> Браузърът я отказа без код за отговор. '
-      + 'Това почти винаги значи, че сайтът не праща <code>Access-Control-Allow-Origin</code>, '
-      + 'тоест не позволява четене от чужда страница. Изглежда обаче точно по същия начин и '
-      + 'при прекъсната мрежа — ако си на връзка, първото е по-вероятното. '
+    const n = bgCount(false);
+    bgSay('<b>Заявката не стигна дотам.</b> Браузърът я отказа без код за отговор.'
+      + (n >= 6
+        ? ` Днес оттук са тръгнали <b>${n}</b> заявки, а безплатният им таван е около 15 на ден`
+          + ' и 8-10 на час. Най-вероятно лимитът е изчерпан: при 429 сървърът им не праща'
+          + ' заглавката за чужд произход, затова браузърът го показва като отказ, а не като код.'
+          + ' Изчакай час и пробвай пак.'
+        : ' Това обикновено значи, че сайтът не праща <code>Access-Control-Allow-Origin</code>.'
+          + ' Изглежда еднакво и при прекъсната мрежа.')
       + `<br>Съобщение от браузъра: <code>${esc(r.msg)}</code>`);
     return;
   }
