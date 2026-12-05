@@ -1008,7 +1008,7 @@ footer{border-top:1px solid var(--rule);padding-top:16px;font-size:12px;color:va
 </div>
 
 <footer>
-  <span style="font-family:var(--mono);color:var(--ink)">версия 78</span> · Всичко тук са реални отчетени данни от борсите, не моделирани ликвидационни нива.
+  <span style="font-family:var(--mono);color:var(--ink)">версия 80</span> · Всичко тук са реални отчетени данни от борсите, не моделирани ликвидационни нива.
   Фъндингът и откритият интерес идват от публичните API-та на Binance, Bybit, OKX и Hyperliquid.
   Ако някоя борса покаже грешка, най-честата причина е блокиране по регион или ограничение на заявките — изчакай минута и обнови.
 </footer>
@@ -1869,8 +1869,12 @@ async function bgLoadLevels(){
       derived.push(d);
       balanced.push(direct!=null ? direct : d);      // готовата има предимство
     }
+    const tail = a => (a && a.length) ? a[a.length-1] : null;
     bgLevels = { t, terminal, balanced, derived, realized,
-                 direct: !!bmap, field:T.field };
+                 direct: !!bmap, field:T.field,
+                 raw: { terminal: tail(tp.data),
+                        realized: rp.ok ? tail(rp.data) : { грешка: rp.how + ' ' + (rp.status||'') },
+                        balanced: bp.ok ? tail(bp.data) : { грешка: bp.how + ' ' + (bp.status||'') } } };
   }catch(e){ bgLevels = null; }
   finally{ bgBusy = false; }
 }
@@ -1883,6 +1887,8 @@ function bgDiag(){
     el.innerHTML = '<span style="color:var(--ink-dim)">Terminal и Balanced се теглят при включване на чипа.</span>';
     return;
   }
+  el.innerHTML = bgFoot();
+  return;
   const i = bgLevels.t.length - 1;
   const d = new Date(bgLevels.t[i]).toLocaleDateString('bg-BG',{day:'numeric',month:'short',year:'numeric'});
   const m = q => q==null ? '—' : fmt(q, 0) + ' USD';
@@ -2114,17 +2120,34 @@ function bgFoot(){
     if(bgLevels.balanced[k]!=null) return k; return -1; })();
   if(i<0) return '';
   const d = new Date(bgLevels.t[i]).toLocaleDateString('bg-BG',{day:'numeric',month:'short',year:'numeric'});
-  const tp = bgLevels.terminal[i], rp = bgLevels.realized[i], bp = bgLevels.balanced[i];
+  const tp = bgLevels.terminal[i], rp = bgLevels.realized[i];
+  const bp = bgLevels.balanced[i], dv = bgLevels.derived[i];
+  const row = o => `<code style="font-size:11px;word-break:break-all">${esc(JSON.stringify(o))}</code>`;
+
+  // Откъде идва показаното число. Това е най-важният ред: ако е готово от тях,
+  // изваждането по-горе е само за сверка и не участва в линията на графиката.
+  const src = bgLevels.direct
+    ? `<b style="color:var(--ink)">Показаното идва готово от тяхната редица</b>, не от изваждането.`
+      + (dv!=null ? ` Изваждането дава ${money(dv,0)}${
+          Math.abs(dv-bp) > Math.abs(bp)*0.02
+            ? ` — <b style="color:var(--hot)">различно с ${pct((bp/dv-1)*100)}</b>, тоест определението им не е realized − terminal ÷ 21.`
+            : ', тоест съвпада.'}` : '')
+    : `<b style="color:var(--ink)">Показаното е изведено от изваждането</b>, защото готова редица не дадоха.`;
+
   return `<div class="foot" style="font-size:12px;color:var(--ink-dim);margin-top:10px;
       max-width:58ch;line-height:1.7;border-left:2px solid var(--rule);padding-left:10px">
-    <b style="color:var(--ink);font-weight:500">Как излиза Balanced price към ${d}</b><br>
+    <b style="color:var(--ink);font-weight:500">Balanced price към ${d}</b><br>
     Terminal price: <b>${money(tp,0)}</b><br>
     ÷ 21 = трансферна цена: <b>${money(tp/21,0)}</b><br>
-    Realised price (на BGeometrics): <b>${money(rp,0)}</b><br>
-    минус трансферната = <b style="color:#4FC3E8">${money(bp,0)}</b><br>
-    <span style="opacity:.8">Ако това не съвпада с публикуваното другаде, разликата е в чуждия
-    Terminal или Realised, не в изваждането. Доставчиците се разминават с порядъка на 10%
-    помежду си за това семейство показатели.</span>
+    Realised price (на BGeometrics): <b>${money(rp,0)}</b>${
+      rp==null ? ' <span style="color:var(--hot)">— редицата им не покрива тази дата</span>' : ''}<br>
+    Balanced: <b style="color:#4FC3E8">${money(bp,0)}</b><br>
+    ${src}
+    <div style="margin-top:8px;opacity:.85">Суровият последен ред от всяка крайна точка — по него
+      се вижда как се казват полетата и какъв е редът на големината:<br>
+      terminal: ${row(bgLevels.raw.terminal)}<br>
+      realized: ${row(bgLevels.raw.realized)}<br>
+      balanced: ${row(bgLevels.raw.balanced)}</div>
   </div>`;
 }
 
@@ -2139,7 +2162,7 @@ function renderOC(){
   }).join('')
     + `<button id="oc-bmsb" aria-pressed="${!!S.bmsb}">
          <i style="background:linear-gradient(90deg,var(--down),var(--up))"></i>Bull Market Support Band</button>`
-    + bgFoot()
+    + ''
     + `<div class="foot" style="font-size:12px;color:var(--ink-dim);margin-top:8px;max-width:58ch;line-height:1.55">
         ${OC.map(o=>`<b style="color:${o.color};font-weight:500">${o.name}</b> — ${o.note}`).join('<br>')}
         <div id="oc-bg" style="margin-top:10px"></div>
