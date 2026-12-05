@@ -621,6 +621,7 @@ footer{border-top:1px solid var(--rule);padding-top:16px;font-size:12px;color:va
   <section>
     <h2>Дневни потоци на ETF-ите</h2>
   <div class="controls" id="etf-src">
+    <button data-es="bg" aria-pressed="false">BGeometrics · без ключ</button>
     <button data-es="tftc" aria-pressed="true">TFTC · без ключ</button>
     <button data-es="bk" aria-pressed="false">ByKaranteli · с ключ</button>
     <button data-es="url" aria-pressed="false">Собствен адрес</button>
@@ -1007,7 +1008,7 @@ footer{border-top:1px solid var(--rule);padding-top:16px;font-size:12px;color:va
 </div>
 
 <footer>
-  <span style="font-family:var(--mono);color:var(--ink)">версия 77</span> · Всичко тук са реални отчетени данни от борсите, не моделирани ликвидационни нива.
+  <span style="font-family:var(--mono);color:var(--ink)">версия 78</span> · Всичко тук са реални отчетени данни от борсите, не моделирани ликвидационни нива.
   Фъндингът и откритият интерес идват от публичните API-та на Binance, Bybit, OKX и Hyperliquid.
   Ако някоя борса покаже грешка, най-честата причина е блокиране по регион или ограничение на заявките — изчакай минута и обнови.
 </footer>
@@ -1841,25 +1842,61 @@ async function bgLoadLevels(){
   if(bgBusy || S.sym !== 'BTC') return;
   bgBusy = true;
   try{
-    const [tp, rp] = await Promise.all([
+    /* Пробвам и готовата редица за balanced. Не беше в списъка с безплатните,
+       но списъкът е четен от страница, а не от самото API — може да я дават.
+       Ако я дават, тя е меродавната: изведената по формула носи риска да съм
+       сбъркал определението. Смятам и двете, за да се види дали съвпадат. */
+    const [tp, rp, bp] = await Promise.all([
       bgGet('terminal-price', 'terminal-price'),
-      bgGet('realized-price', 'realized-price')
+      bgGet('realized-price', 'realized-price'),
+      bgGet('balanced-price', 'balanced-price')
     ]);
     if(!tp.ok || !rp.ok){ bgLevels = null; return; }
     const T = bgRows(tp.data), R = bgRows(rp.data);
     if(!T.t.length || !R.t.length){ bgLevels = null; return; }
-    // балансираната иска двете за един и същи ден, затова реализираната се търси по дата
     const rmap = new Map(R.t.map((x,i)=>[x, R.v[i]]));
-    const t=[], terminal=[], balanced=[];
+    const B = bp.ok ? bgRows(bp.data) : null;
+    const bmap = B && B.t.length ? new Map(B.t.map((x,i)=>[x, B.v[i]])) : null;
+
+    const t=[], terminal=[], balanced=[], derived=[], realized=[];
     for(let i=0;i<T.t.length;i++){
       const r = rmap.get(T.t[i]);
+      const d = (r!=null) ? r - T.v[i]/21 : null;    // изведената: realized − terminal/21
+      const direct = bmap ? bmap.get(T.t[i]) : undefined;
       t.push(T.t[i]);
       terminal.push(T.v[i]);
-      balanced.push(r!=null ? r - T.v[i]/21 : null);
+      realized.push(r!=null ? r : null);
+      derived.push(d);
+      balanced.push(direct!=null ? direct : d);      // готовата има предимство
     }
-    bgLevels = { t, terminal, balanced, field:T.field };
+    bgLevels = { t, terminal, balanced, derived, realized,
+                 direct: !!bmap, field:T.field };
   }catch(e){ bgLevels = null; }
   finally{ bgBusy = false; }
+}
+
+// Ред с числата, за да се сверява с чужд източник вместо да се вярва на формулата
+function bgDiag(){
+  const el = document.getElementById('oc-bg'); if(!el) return;
+  if(S.sym !== 'BTC'){ el.innerHTML = ''; return; }
+  if(!bgLevels){
+    el.innerHTML = '<span style="color:var(--ink-dim)">Terminal и Balanced се теглят при включване на чипа.</span>';
+    return;
+  }
+  const i = bgLevels.t.length - 1;
+  const d = new Date(bgLevels.t[i]).toLocaleDateString('bg-BG',{day:'numeric',month:'short',year:'numeric'});
+  const m = q => q==null ? '—' : fmt(q, 0) + ' USD';
+  const dv = bgLevels.derived[i], dr = bgLevels.balanced[i];
+  const gap = (bgLevels.direct && dv!=null && dr!=null && dv!==0)
+    ? ` Разлика между двете: ${pct((dr/dv-1)*100)}.` : '';
+  el.innerHTML = `<b>Към ${d}:</b> terminal ${m(bgLevels.terminal[i])} · `
+    + `реализирана (BGeometrics) ${m(bgLevels.realized[i])} · `
+    + `трансферна ${m(bgLevels.terminal[i]/21)} · `
+    + `<b>balanced ${m(dr)}</b>`
+    + (bgLevels.direct
+        ? ` — взета готова от тях.${gap ? ' Изведената по формула дава ' + m(dv) + '.' + gap : ''}`
+        : ` — изведена като реализирана минус terminal ÷ 21, защото готова редица няма.`)
+    + ` Свери я с CoinGlass или Glassnode; ако се разминава силно, определението им е друго.`;
 }
 
 function activeLevels(){
@@ -2068,7 +2105,31 @@ function drawPrice(){
   }).join('') : '<div class="empty">Няма избрани средни.</div>');
 }
 
+/* Съставките на изваждането, изписани поотделно. Balanced price е разлика между
+   две големи числа, затова сбъркано едно от тях не личи по самата линия — личи
+   само ако и двете са на екрана. */
+function bgFoot(){
+  if(!bgLevels || S.sym!=='BTC') return '';
+  const i = (()=>{ for(let k=bgLevels.t.length-1;k>=0;k--)
+    if(bgLevels.balanced[k]!=null) return k; return -1; })();
+  if(i<0) return '';
+  const d = new Date(bgLevels.t[i]).toLocaleDateString('bg-BG',{day:'numeric',month:'short',year:'numeric'});
+  const tp = bgLevels.terminal[i], rp = bgLevels.realized[i], bp = bgLevels.balanced[i];
+  return `<div class="foot" style="font-size:12px;color:var(--ink-dim);margin-top:10px;
+      max-width:58ch;line-height:1.7;border-left:2px solid var(--rule);padding-left:10px">
+    <b style="color:var(--ink);font-weight:500">Как излиза Balanced price към ${d}</b><br>
+    Terminal price: <b>${money(tp,0)}</b><br>
+    ÷ 21 = трансферна цена: <b>${money(tp/21,0)}</b><br>
+    Realised price (на BGeometrics): <b>${money(rp,0)}</b><br>
+    минус трансферната = <b style="color:#4FC3E8">${money(bp,0)}</b><br>
+    <span style="opacity:.8">Ако това не съвпада с публикуваното другаде, разликата е в чуждия
+    Terminal или Realised, не в изваждането. Доставчиците се разминават с порядъка на 10%
+    помежду си за това семейство показатели.</span>
+  </div>`;
+}
+
 function renderOC(){
+  setTimeout(bgDiag, 0);
   const box = document.getElementById('oc-chips');
   const off = (!chain || chain.sym!==S.sym) ? '' : '';
   box.innerHTML = OC.map(o=>{
@@ -2078,8 +2139,10 @@ function renderOC(){
   }).join('')
     + `<button id="oc-bmsb" aria-pressed="${!!S.bmsb}">
          <i style="background:linear-gradient(90deg,var(--down),var(--up))"></i>Bull Market Support Band</button>`
+    + bgFoot()
     + `<div class="foot" style="font-size:12px;color:var(--ink-dim);margin-top:8px;max-width:58ch;line-height:1.55">
         ${OC.map(o=>`<b style="color:${o.color};font-weight:500">${o.name}</b> — ${o.note}`).join('<br>')}
+        <div id="oc-bg" style="margin-top:10px"></div>
         <br><b style="font-weight:500">Bull Market Support Band</b> — 20-седмична проста и 21-седмична експоненциална средна. Запълването е тюркоазено, докато експоненциалната е над простата, и кехлибарено, когато е под нея. Съдържа EMA 21с, затова тя е изключена от чиповете по-горе.
         <br>Terminal price изисква Coin Days Destroyed, което безплатният източник не дава. Top price играе същата роля.</div>`;
 }
@@ -2341,7 +2404,7 @@ document.getElementById('oc-chips').addEventListener('click', e=>{
   b.setAttribute('aria-pressed', S.oc[k]);
   const o = OC.find(x=>x.k===k);
   if(o && o.src==='bg' && S.oc[k] && !bgLevels)
-    bgLoadLevels().then(()=>{ renderOC(); drawPrice(); });
+    bgLoadLevels().then(()=>{ renderOC(); bgDiag(); drawPrice(); });
   loadPrice().catch(()=>drawPrice());
 });
 document.getElementById('ma-chips').addEventListener('click', e=>{
@@ -4043,6 +4106,44 @@ async function loadEtf(){
   // TFTC публикуват дневния запис като отворен JSON без ключ (CC BY 4.0).
   // Поставен е пръв, защото ByKaranteli иска ключ в хедър, а хедър не стига
   // дотам от страница в браузъра — предварителната проверка го спира.
+  /* BGeometrics дават само BTC и само последните 4 години, затова имат собствен
+     клон: общият разчитач търси поле „date“ и „flow“, а те връщат „d“ и име,
+     което не се познава предварително. */
+  if(S.etfSrc === 'bg'){
+    const r = await bgGet('etf-flow-btc', 'etf-flow-btc');
+    if(!r.ok){
+      box.innerHTML = `<span style="color:var(--hot);font-size:13px">${
+        r.how==='blocked' ? 'Браузърът не пусна заявката — сървърът не разрешава четене от чужда страница.'
+        : r.how==='http'  ? `Отказ: HTTP ${r.status}. ${r.status===429?'Дневният лимит от 15 заявки е изчерпан.':''}`
+        : 'Отговорът не е в очаквания вид.'} <code>${esc(r.msg||'')}</code></span>`;
+      document.getElementById('etf-table').innerHTML = '';
+      document.getElementById('etfchart').getContext('2d').clearRect(0,0,1400,480);
+      return;
+    }
+    const k = Object.keys(r.data[0]).find(x => x!=='d' && x!=='unixTs');
+    const rows = [];
+    for(const q of r.data){
+      const t = q.unixTs ? q.unixTs*1000 : Date.parse(q.d + 'T00:00:00Z');
+      const f = Number(q[k]);
+      if(!isFinite(t) || !isFinite(f)) continue;
+      rows.push({ t, ds: String(q.d).slice(0,10), flow: f });
+    }
+    rows.sort((a,b)=>a.t-b.t);
+    // същото правило за мащаба както при другите източници: дневен поток под
+    // сто хиляди почти сигурно значи, че числата са в милиони
+    etfScale = 1;
+    const mags = rows.map(x=>Math.abs(x.flow)).filter(v=>v>0).sort((a,b)=>a-b);
+    if(mags.length > 5 && mags[Math.floor(mags.length/2)] < 1e5){
+      etfScale = 1e6;
+      rows.forEach(x => x.flow *= 1e6);
+    }
+    let run = 0;
+    rows.forEach(x => { run += x.flow; x.cum = run; });
+    etf = { BTC: rows };
+    drawEtf();
+    return;
+  }
+
   const own = (()=>{ try{ return (localStorage.getItem('etf.url')||'').trim(); }catch(e){ return ''; } })();
   const urls = S.etfSrc === 'url' ? (own ? [own] : [])
     : S.etfSrc === 'bk' ? [
@@ -4281,7 +4382,9 @@ document.getElementById('etf-src').addEventListener('click', e=>{
   document.getElementById('etf-key-row').style.display = S.etfSrc==='bk' ? '' : 'none';
   document.getElementById('etf-url-row').style.display = S.etfSrc==='url' ? '' : 'none';
   const cr = document.getElementById('etf-credit');
-  if(cr) cr.innerHTML = S.etfSrc==='bk'
+  if(cr) cr.innerHTML = S.etfSrc==='bg'
+    ? '<a href="https://charts.bgeometrics.com" style="color:var(--short)">BGeometrics</a> · само BTC, последните 4 години'
+    : S.etfSrc==='bk'
     ? '<a href="https://bykaranteli.com/etf" style="color:var(--short)">ByKaranteli</a>'
     : S.etfSrc==='url' ? 'собствен адрес'
     : '<a href="https://www.tftc.io/bitcoin-etf-flows" style="color:var(--short)">TFTC</a>, CC BY 4.0';
