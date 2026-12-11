@@ -761,6 +761,7 @@ footer{border-top:1px solid var(--rule);padding-top:16px;font-size:12px;color:va
     <button data-li="1h" aria-pressed="true">1 час</button>
     <button data-li="4h" aria-pressed="false">4 часа</button>
     <button data-li="1d" aria-pressed="false">Дневно</button>
+    <button data-li="1w" aria-pressed="false">Седмично</button>
     <button id="lq-cur" aria-pressed="false">Маркер</button>
     <button id="lq-side" aria-pressed="true">Разрез отстрани</button>
   </div>
@@ -1008,7 +1009,7 @@ footer{border-top:1px solid var(--rule);padding-top:16px;font-size:12px;color:va
 </div>
 
 <footer>
-  <span style="font-family:var(--mono);color:var(--ink)">версия 84</span> · Всичко тук са реални отчетени данни от борсите, не моделирани ликвидационни нива.
+  <span style="font-family:var(--mono);color:var(--ink)">версия 85</span> · Всичко тук са реални отчетени данни от борсите, не моделирани ликвидационни нива.
   Фъндингът и откритият интерес идват от публичните API-та на Binance, Bybit, OKX и Hyperliquid.
   Ако някоя борса покаже грешка, най-честата причина е блокиране по регион или ограничение на заявките — изчакай минута и обнови.
 </footer>
@@ -5657,6 +5658,7 @@ const MM = 0.004;        // поддържащ марж: ликвидацият�
 const LQ_NB = 140;       // ценови кошчета
 
 let lq = null;
+const LQ_DATEONLY = new Set(['1d','1w']);   // интервали, при които часът в надписа е излишен
 S.lqInt='1h'; S.lqLen=400; S.lqMix='retail'; S.lqTouch=true; S.lqDecay=true;
 S.lqHL=120; S.lqK=6; S.lqCur=false;   // двата плъзгача тръгват от средата на обхвата си
 let lqMark = null;
@@ -5686,12 +5688,18 @@ async function loadLq(){
   if(kl.length<30) throw new Error('малко свещи');
 
   // открит интерес, когато има: дава по-добра оценка колко позиции се отварят
+  /* Binance дава открит интерес само за периоди до 1d — седмичен няма. Вместо
+     заявка, която сигурно ще падне, направо минаваме на резервния вариант:
+     дял от оборота. Така или иначе openInterestHist пази едва около месец назад,
+     тоест при дълъг прозорец повечето свещи и без това остават без него. */
   let oiMap = null;
-  try{
-    const oi = await j(`https://fapi.binance.com/futures/data/openInterestHist`
-      + `?symbol=${S.sym}USDT&period=${S.lqInt}&limit=500`);
-    oiMap = new Map(oi.map(r=>[r.timestamp, parseFloat(r.sumOpenInterestValue)]));
-  }catch(e){ oiMap = null; }
+  if(S.lqInt !== '1w'){
+    try{
+      const oi = await j(`https://fapi.binance.com/futures/data/openInterestHist`
+        + `?symbol=${S.sym}USDT&period=${S.lqInt}&limit=500`);
+      oiMap = new Map(oi.map(r=>[r.timestamp, parseFloat(r.sumOpenInterestValue)]));
+    }catch(e){ oiMap = null; }
+  }
 
   lq = {
     t: kl.map(k=>k[0]),
@@ -5725,7 +5733,7 @@ function buildLq(){
     return d.qv[i]*0.15;                 // резервен вариант: дял от оборота
   });
 
-  const barDays = {'1h':1/24,'4h':1/6,'1d':1}[S.lqInt];
+  const barDays = {'1h':1/24,'4h':1/6,'1d':1,'1w':7}[S.lqInt];
   const HL = S.lqHL, K = S.lqK;
 
   // Лонговете и шортовете се водят поотделно, защото „изгодната посока" е различна
@@ -5885,7 +5893,7 @@ function drawLq(){
   // дати
   g.font = '400 26px '+css.getPropertyValue('--num'); g.fillStyle = dim;
   const fd = ms => { const q=new Date(ms);
-    return S.lqInt==='1d' ? q.getDate()+'.'+(q.getMonth()+1)+'.'+String(q.getFullYear()).slice(2)
+    return LQ_DATEONLY.has(S.lqInt) ? q.getDate()+'.'+(q.getMonth()+1)+'.'+String(q.getFullYear()).slice(2)
                           : q.getDate()+'.'+(q.getMonth()+1)+' '+String(q.getHours()).padStart(2,'0')+':00'; };
   g.fillText(fd(d.t[i0]), pad.l, H-10);
   const tx = fd(d.t[i1]);
@@ -6171,7 +6179,7 @@ function renderLqCross(){
 
   const q = new Date(lq.t[i]);
   const when = q.toLocaleDateString('bg-BG',{day:'numeric',month:'short',year:'2-digit'})
-    + (S.lqInt==='1d' ? '' : ' ' + String(q.getHours()).padStart(2,'0')+':00');
+    + (LQ_DATEONLY.has(S.lqInt) ? '' : ' ' + String(q.getHours()).padStart(2,'0')+':00');
 
   box.innerHTML = `<div class="mbox">
     <div><b>${fmt(p, p<10?4:2)}</b><span>цена под маркера</span></div>
@@ -6308,7 +6316,7 @@ function lqSlice(){
 // часът на показаната колона, за надписите
 function lqSliceWhen(sl){
   const q = new Date(sl.t);
-  return S.lqInt==='1d'
+  return LQ_DATEONLY.has(S.lqInt)
     ? q.getDate()+'.'+(q.getMonth()+1)+'.'+String(q.getFullYear()).slice(2)
     : q.getDate()+'.'+(q.getMonth()+1)+' '+String(q.getHours()).padStart(2,'0')+':00';
 }
